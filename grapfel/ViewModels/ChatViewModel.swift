@@ -25,6 +25,7 @@ class ChatViewModel {
     private let conversationStore: ConversationStore
     private let historyFileURL: URL?
     private let fileTextReader: (URL) -> String?
+    private let userDefaults: UserDefaults
     private var sendTask: Task<Void, Never>?
     private var displayedConversationID: UUID?
 
@@ -76,18 +77,18 @@ class ChatViewModel {
         modelClient: any LanguageModelClientProtocol = FoundationModelClient(),
         conversationStore: ConversationStore = .shared,
         historyFileURL: URL? = nil,
-        fileTextReader: @escaping (URL) -> String? = ChatViewModel.defaultReadTextFile
+        fileTextReader: @escaping (URL) -> String? = ChatViewModel.defaultReadTextFile,
+        userDefaults: UserDefaults = .standard
     ) {
         self.modelClient = modelClient
         self.conversationStore = conversationStore
         self.historyFileURL = historyFileURL
         self.fileTextReader = fileTextReader
-
-        let ud = UserDefaults.standard
+        self.userDefaults = userDefaults
         var opts = GenerationSettings.defaults
-        if let t = ud.object(forKey: UserDefaultsKey.defaultTemperature) as? Double { opts.temperature = t }
-        if let m = ud.object(forKey: UserDefaultsKey.defaultMaxTokens) as? Int      { opts.maxTokens = m }
-        opts.permissiveContentTransformations = ud.bool(
+        if let t = userDefaults.object(forKey: UserDefaultsKey.defaultTemperature) as? Double { opts.temperature = t }
+        if let m = userDefaults.object(forKey: UserDefaultsKey.defaultMaxTokens) as? Int      { opts.maxTokens = m }
+        opts.permissiveContentTransformations = userDefaults.bool(
             forKey: UserDefaultsKey.permissiveContentTransformations
         )
         options = opts
@@ -153,7 +154,7 @@ class ChatViewModel {
         // This is a global privacy/safety preference, so read it at send time rather than
         // requiring an already-open chat panel to be recreated after Settings changes.
         var requestSettings = options
-        requestSettings.permissiveContentTransformations = UserDefaults.standard.bool(
+        requestSettings.permissiveContentTransformations = userDefaults.bool(
             forKey: UserDefaultsKey.permissiveContentTransformations
         )
 

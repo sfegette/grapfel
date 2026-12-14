@@ -76,6 +76,12 @@ func makeTemporaryDirectory() throws -> URL {
     return url
 }
 
+/// A conversations directory with its own parent. ConversationStore looks for the legacy
+/// file beside this directory, so it must not sit directly in the shared temp folder.
+func makeStorageDirectory() throws -> URL {
+    try makeTemporaryDirectory().appendingPathComponent("conversations")
+}
+
 func writeFile(at url: URL, contents: String) throws {
     guard let data = contents.data(using: .utf8) else {
         throw TestError.expectedFailure

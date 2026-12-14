@@ -3,7 +3,7 @@ import XCTest
 final class ConversationStoreRetentionTests: XCTestCase {
     @MainActor
     func testSessionOnlyModeDoesNotPersistConversationFiles() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -20,7 +20,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testLastNTurnsModeCapsPersistedMessages() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.lastNTurns.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -43,7 +43,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testSessionOnlyModePurgesExistingStoredConversationsOnInit() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -64,7 +64,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testFailedDiskWriteDoesNotReplaceInMemoryConversationState() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -95,7 +95,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testSwitchingToSessionOnlyKeepsOnlyActiveConversationInMemory() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -124,7 +124,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
     // Gap 1a: applyRetentionMode(.lastNTurns) caps messages in existing conversations.
     @MainActor
     func testApplyRetentionModeLastNTurnsCapsExistingMessages() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -146,7 +146,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
     // Gap 1b: applyRetentionMode(.unlimited) re-saves with maxMessages cap.
     @MainActor
     func testApplyRetentionModeUnlimitedPreservesMessagesUpToCap() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.lastNTurns.rawValue, forKey: UserDefaultsKey.retentionMode)
 
@@ -169,7 +169,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
     // best-effort temporary-file permission change fails. Regression test for the M1 fix.
     @MainActor
     func testSaveUpdatesInMemoryStateWhenTemporaryFilePermissionsFail() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
         var shouldFailPermissionChange = false
@@ -203,7 +203,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testFailedReplacementCleansTemporaryFileAndShowsSaveWarning() throws {
-        let directory = try makeTemporaryDirectory()
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
         var shouldFailReplacement = false
@@ -242,7 +242,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testFailedSaveOfNewConversationStillLeavesAnActiveRecord() throws {
-        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let directory = try makeStorageDirectory()
         var shouldFailReplacement = false
         let store = ConversationStore(
             directory: directory,
@@ -264,7 +264,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testFailedResaveOnRetentionChangeKeepsSessionConversationInMemory() throws {
-        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
         let store = ConversationStore(
@@ -315,7 +315,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testSavedConversationsReloadNewestFirstWithOwnerOnlyPermissions() throws {
-        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         let store = ConversationStore(directory: directory, userDefaults: defaults)
         var older = ConversationRecord(name: "Older", messages: [ChatMessage(role: .user, content: "One")])
@@ -383,7 +383,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testRetentionChangeKeepsWarningWhenALaterResaveSucceeds() throws {
-        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         var failingFile: String?
         let store = ConversationStore(
@@ -407,7 +407,7 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
     @MainActor
     func testSessionOnlyPurgeFailureIsReported() throws {
-        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         let store = ConversationStore(directory: directory, userDefaults: defaults)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
