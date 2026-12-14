@@ -59,6 +59,26 @@ final class ControlledStreamLanguageModelClient: @unchecked Sendable, LanguageMo
     }
 }
 
+/// Holds each completion until the test releases it, ignoring cancellation, so the test
+/// controls the order in which overlapping requests finish.
+final class HeldCompletionClient: @unchecked Sendable, LanguageModelClientProtocol {
+    @MainActor private(set) var pending: [CheckedContinuation<CompletionResult, Never>] = []
+
+    @MainActor
+    func complete(messages: [ChatMessage], settings: GenerationSettings) async throws -> CompletionResult {
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    @MainActor
+    func finish(_ index: Int, with content: String) {
+        pending[index].resume(returning: CompletionResult(content: content, finishReason: .stop, refusal: nil, usage: nil))
+    }
+
+    func stream(messages: [ChatMessage], settings: GenerationSettings) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
+
 enum TestError: LocalizedError {
     case expectedFailure
 
@@ -74,6 +94,12 @@ func makeTemporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
+}
+
+/// A conversations directory with its own parent. ConversationStore looks for the legacy
+/// file beside this directory, so it must not sit directly in the shared temp folder.
+func makeStorageDirectory() throws -> URL {
+    try makeTemporaryDirectory().appendingPathComponent("conversations")
 }
 
 func writeFile(at url: URL, contents: String) throws {

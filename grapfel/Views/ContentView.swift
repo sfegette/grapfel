@@ -39,7 +39,7 @@ struct ContentView: View {
         .frame(width: chatWidth + expandBy, height: panelHeight)
         .onChange(of: store.activeID) { (_: UUID?, newID: UUID?) in
             guard let newID,
-                  let record = store.conversations.first(where: { $0.id == newID })
+                  let record = store.record(for: newID)
             else { return }
             viewModel.loadConversation(record)
         }
@@ -88,6 +88,12 @@ struct ContentView: View {
             if let persistenceErrorMessage = store.persistenceErrorMessage {
                 ConversationPersistenceWarningBanner(message: persistenceErrorMessage) {
                     store.persistenceErrorMessage = nil
+                }
+                Divider()
+            }
+            if let purgeErrorMessage = store.purgeErrorMessage {
+                ConversationPersistenceWarningBanner(message: purgeErrorMessage) {
+                    store.purgeErrorMessage = nil
                 }
                 Divider()
             }
@@ -201,7 +207,7 @@ private struct ConversationPersistenceWarningBanner: View {
                     .foregroundStyle(.tertiary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss save warning")
+            .accessibilityLabel("Dismiss storage warning")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)

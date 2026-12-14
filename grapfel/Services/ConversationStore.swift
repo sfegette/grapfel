@@ -45,18 +45,36 @@ final class ConversationStore {
     nonisolated static let maxTurns = 50
     nonisolated static let persistenceFailureMessage = "Couldn’t save this conversation. It remains open for this session, but your latest changes may be missing after you quit."
 
+    nonisolated static let purgeFailureMessage = "Couldn’t delete some saved conversations. They may still be on this Mac."
+
+    /// Matches what is on disk (in session-only mode, what is in memory).
     private(set) var conversations: [ConversationRecord] = []
+    /// Newer versions of conversations whose last save failed, kept for this session.
+    private(set) var unsaved: [UUID: ConversationRecord] = [:]
     private(set) var activeID: UUID?
     var persistenceErrorMessage: String?
+    /// Separate from save failures so that a later successful save cannot clear it.
+    var purgeErrorMessage: String?
 
     private let directory: URL
     private let userDefaults: UserDefaults
-    private let fallbackSupportDirectory: URL
     private let replaceItemAt: (URL, URL) throws -> URL?
     private let setTemporaryFilePermissions: (URL) throws -> Void
 
     var active: ConversationRecord? {
-        conversations.first { $0.id == activeID }
+        activeID.flatMap(record(for:))
+    }
+
+    /// The latest version of a conversation, including changes that could not be saved.
+    func record(for id: UUID) -> ConversationRecord? {
+        unsaved[id] ?? conversations.first { $0.id == id }
+    }
+
+    /// All conversations as the user last saw them, for display and export.
+    var sessionConversations: [ConversationRecord] {
+        conversations
+            .map { unsaved[$0.id] ?? $0 }
+            .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private var currentRetentionMode: RetentionMode {
@@ -77,13 +95,11 @@ final class ConversationStore {
         self.userDefaults = userDefaults
         self.replaceItemAt = replaceItemAt
         self.setTemporaryFilePermissions = setTemporaryFilePermissions
-        self.fallbackSupportDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("grapfel", isDirectory: true)
         if let dir = directory {
             self.directory = dir
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? fallbackSupportDirectory
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("grapfel", isDirectory: true)
             self.directory = support.appendingPathComponent("grapfel/conversations", isDirectory: true)
         }
         try? FileManager.default.createDirectory(
@@ -108,15 +124,16 @@ final class ConversationStore {
         activeID = id
     }
 
-    func save(_ record: ConversationRecord) {
+    /// Returns false when the record could not be written.
+    @discardableResult
+    func save(_ record: ConversationRecord) -> Bool {
         var bounded = record
         bounded.messages = applyRetentionLimit(to: bounded.messages)
         let url = fileURL(for: bounded.id)
         if currentRetentionMode == .sessionOnly {
             try? FileManager.default.removeItem(at: url)
-            upsertInMemoryRecord(bounded)
-            persistenceErrorMessage = nil
-            return
+            markSaved(bounded)
+            return true
         }
 
         let tempURL = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
@@ -129,12 +146,22 @@ final class ConversationStore {
             // the record consistent; failing them must not suppress the memory update.
             try? setTemporaryFilePermissions(tempURL)
             _ = try replaceItemAt(url, tempURL)
-            upsertInMemoryRecord(bounded)
-            persistenceErrorMessage = nil
+            markSaved(bounded)
+            return true
         } catch {
             try? FileManager.default.removeItem(at: tempURL)
+            unsaved[bounded.id] = bounded
             persistenceErrorMessage = Self.persistenceFailureMessage
-            return
+            return false
+        }
+    }
+
+    private func markSaved(_ record: ConversationRecord) {
+        upsertInMemoryRecord(record)
+        unsaved[record.id] = nil
+        // The warning stays while any other conversation is still unsaved.
+        if unsaved.isEmpty {
+            persistenceErrorMessage = nil
         }
     }
 
@@ -150,12 +177,18 @@ final class ConversationStore {
     func createAndActivate() {
         let record = ConversationRecord()
         save(record)
+        // A failed save must not leave activeID pointing at no record. An empty new
+        // conversation has no on-disk state to diverge from, so keep it for this session.
+        if !conversations.contains(where: { $0.id == record.id }) {
+            upsertInMemoryRecord(record)
+        }
         activeID = record.id
     }
 
     func delete(_ record: ConversationRecord) {
         try? FileManager.default.removeItem(at: fileURL(for: record.id))
         conversations.removeAll { $0.id == record.id }
+        unsaved[record.id] = nil
         if activeID == record.id {
             if let first = conversations.first {
                 activeID = first.id
@@ -166,7 +199,7 @@ final class ConversationStore {
     }
 
     func rename(_ id: UUID, to name: String) {
-        guard var record = conversations.first(where: { $0.id == id }) else { return }
+        guard var record = record(for: id) else { return }
         record.name = name
         save(record)
     }
@@ -176,6 +209,9 @@ final class ConversationStore {
         case .sessionOnly:
             let activeConversation = active
             purgeStoredConversations()
+            // Memory is now the only copy, so nothing is pending a save.
+            unsaved = [:]
+            persistenceErrorMessage = nil
             if let activeConversation {
                 conversations = [activeConversation]
                 activeID = activeConversation.id
@@ -184,9 +220,9 @@ final class ConversationStore {
                 activeID = nil
             }
         case .lastNTurns, .unlimited:
-            let currentRecords = conversations
-            conversations = []
-            for record in currentRecords {
+            // Re-save in place: a record whose save fails must stay in memory, which may
+            // be its only copy when leaving session-only mode.
+            for record in sessionConversations {
                 save(record)
             }
         }
@@ -232,11 +268,11 @@ final class ConversationStore {
         }
 
         let oldURL = legacyConversationFileURL()
-        guard FileManager.default.fileExists(atPath: oldURL.path),
-              let data = try? Data(contentsOf: oldURL),
-              let messages = try? JSONDecoder().decode([ChatMessage].self, from: data),
-              !messages.isEmpty
-        else {
+        // A file that cannot be read or decoded may still hold history, so leave it in place.
+        guard let data = try? Data(contentsOf: oldURL),
+              let messages = try? JSONDecoder().decode([ChatMessage].self, from: data)
+        else { return }
+        guard !messages.isEmpty else {
             try? FileManager.default.removeItem(at: oldURL)
             return
         }
@@ -245,8 +281,10 @@ final class ConversationStore {
             ?? "Imported conversation"
         var record = ConversationRecord(name: firstName, messages: messages)
         record.updatedAt = Date()
-        save(record)
-        try? FileManager.default.removeItem(at: oldURL)
+        // Keep the legacy file for a later launch if the import did not reach disk.
+        if save(record) {
+            try? FileManager.default.removeItem(at: oldURL)
+        }
     }
 
     private func encoder() -> JSONEncoder {
@@ -273,22 +311,33 @@ final class ConversationStore {
         return Array(messages.suffix(maxMessages))
     }
 
+    /// Deletes all stored conversations and reports whether any could not be removed.
     private func purgeStoredConversations() {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return }
+        let fileManager = FileManager.default
+        var targets = [legacyConversationFileURL()]
+        var failed = false
 
-        for file in files where file.pathExtension == "json" {
-            try? FileManager.default.removeItem(at: file)
+        do {
+            targets += try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+        } catch {
+            failed = fileManager.fileExists(atPath: directory.path)
         }
 
-        try? FileManager.default.removeItem(at: legacyConversationFileURL())
+        for file in targets where fileManager.fileExists(atPath: file.path) {
+            do {
+                try fileManager.removeItem(at: file)
+            } catch {
+                failed = true
+            }
+        }
+
+        purgeErrorMessage = failed ? Self.purgeFailureMessage : nil
     }
 
+    /// Sits beside the conversations directory (Application Support/grapfel/conversation.json
+    /// by default), so an injected storage directory never touches the real user file.
     private func legacyConversationFileURL() -> URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fallbackSupportDirectory
-        return support.appendingPathComponent("grapfel/conversation.json")
+        directory.deletingLastPathComponent().appendingPathComponent("conversation.json")
     }
 }
