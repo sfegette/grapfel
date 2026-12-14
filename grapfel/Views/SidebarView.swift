@@ -23,7 +23,7 @@ struct SidebarView: View {
                         Divider()
                     }
                     Button("Export All Conversations as JSON…") {
-                        ConversationExporter.saveAllConversations(store.conversations)
+                        ConversationExporter.saveAllConversations(store.sessionConversations)
                     }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -49,7 +49,7 @@ struct SidebarView: View {
 
             ScrollView {
                 LazyVStack(spacing: 1) {
-                    ForEach(store.conversations) { record in
+                    ForEach(store.sessionConversations) { record in
                         ConversationRow(
                             record: record,
                             isActive: record.id == store.activeID,

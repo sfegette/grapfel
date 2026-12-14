@@ -402,4 +402,122 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(vm.options.temperature, 0.3)
         XCTAssertEqual(client.capturedSettings?.permissiveContentTransformations, true)
     }
+
+    /// A store whose disk writes can be made to fail part way through a test.
+    @MainActor
+    private func makeFailableStore(failing: @escaping () -> Bool) throws -> ConversationStore {
+        ConversationStore(
+            directory: try makeStorageDirectory(),
+            userDefaults: testDefaults,
+            replaceItemAt: { destination, replacement in
+                if failing() { throw TestError.expectedFailure }
+                return try FileManager.default.replaceItemAt(destination, withItemAt: replacement)
+            }
+        )
+    }
+
+    @MainActor
+    func testUnsavedTurnsSurviveSwitchingConversations() async throws {
+        var diskFails = false
+        let store = try makeFailableStore { diskFails }
+        let first = try XCTUnwrap(store.active)
+        let client = MockLanguageModelClient()
+        client.completeResult = CompletionResult(content: "reply", finishReason: .stop, refusal: nil, usage: nil)
+        let vm = ChatViewModel(modelClient: client, conversationStore: store, userDefaults: testDefaults)
+        vm.options.streaming = false
+
+        diskFails = true
+        vm.prompt = "hello"
+        await vm.send()
+        diskFails = false
+
+        store.createAndActivate()
+        vm.loadConversation(try XCTUnwrap(store.active))
+        // A successful save elsewhere must not hide that the first chat is still unsaved.
+        XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.persistenceFailureMessage)
+
+        store.activate(first.id)
+        vm.loadConversation(try XCTUnwrap(store.conversations.first { $0.id == first.id }))
+        XCTAssertEqual(vm.history.map(\.content), ["hello", "reply"])
+
+        // Renaming must carry the unsaved turns to disk, not overwrite them.
+        store.rename(first.id, to: "Renamed")
+        let saved = try XCTUnwrap(store.conversations.first { $0.id == first.id })
+        XCTAssertEqual(saved.messages.map(\.content), ["hello", "reply"])
+        XCTAssertNil(store.persistenceErrorMessage)
+    }
+
+    @MainActor
+    func testFinishedOlderRequestLeavesNewerRequestStateAlone() async throws {
+        let store = makeIsolatedStore()
+        let client = HeldCompletionClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: store, userDefaults: testDefaults)
+        vm.options.streaming = false
+        vm.prompt = "older"
+        let older = Task { await vm.send() }
+        while client.pending.count < 1 { await Task.yield() }
+
+        store.createAndActivate()
+        vm.loadConversation(try XCTUnwrap(store.active))
+        let attachment = tempDirectory.appendingPathComponent("notes.txt")
+        vm.attachedFiles = [attachment]
+        vm.prompt = "newer"
+        let newer = Task { await vm.send() }
+        while client.pending.count < 2 { await Task.yield() }
+
+        client.finish(0, with: "old reply")
+        await older.value
+
+        XCTAssertTrue(vm.isLoading)
+        XCTAssertEqual(vm.attachedFiles, [attachment])
+
+        client.finish(1, with: "new reply")
+        await newer.value
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(vm.history.map(\.content), ["newer", "new reply"])
+    }
+
+    @MainActor
+    func testSupersededRequestDoesNotOverwriteNewerTurnsInTheSameConversation() async throws {
+        let store = makeIsolatedStore()
+        let first = try XCTUnwrap(store.active)
+        let client = HeldCompletionClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: store, userDefaults: testDefaults)
+        vm.options.streaming = false
+        vm.prompt = "older"
+        let older = Task { await vm.send() }
+        while client.pending.count < 1 { await Task.yield() }
+
+        store.createAndActivate()
+        vm.loadConversation(try XCTUnwrap(store.active))
+        store.activate(first.id)
+        vm.loadConversation(try XCTUnwrap(store.conversations.first { $0.id == first.id }))
+        vm.prompt = "newer"
+        let newer = Task { await vm.send() }
+        while client.pending.count < 2 { await Task.yield() }
+
+        client.finish(1, with: "new reply")
+        await newer.value
+        client.finish(0, with: "old reply")
+        await older.value
+
+        XCTAssertEqual(vm.history.map(\.content), ["older", "newer", "new reply"])
+        let saved = try XCTUnwrap(store.conversations.first { $0.id == first.id })
+        XCTAssertEqual(saved.messages.map(\.content), ["older", "newer", "new reply"])
+    }
+
+    @MainActor
+    func testStoppingBeforeTheFirstTokenLeavesNoEmptyReply() async throws {
+        let client = ControlledStreamLanguageModelClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), userDefaults: testDefaults)
+        vm.prompt = "hello"
+        vm.beginSend()
+        while client.continuation == nil { await Task.yield() }
+
+        vm.stopGeneration()
+        for _ in 0..<200 where vm.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertTrue(vm.history.isEmpty, "got \(vm.history.map(\.content))")
+    }
 }

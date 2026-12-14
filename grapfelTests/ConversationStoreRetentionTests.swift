@@ -386,22 +386,33 @@ final class ConversationStoreRetentionTests: XCTestCase {
         let directory = try makeStorageDirectory()
         let defaults = makeTestUserDefaults()
         var failingFile: String?
+        var attempts: [String] = []
         let store = ConversationStore(
             directory: directory,
             userDefaults: defaults,
             replaceItemAt: { destination, replacement in
+                attempts.append(destination.lastPathComponent)
                 if destination.lastPathComponent == failingFile { throw TestError.expectedFailure }
                 return try FileManager.default.replaceItemAt(destination, withItemAt: replacement)
             }
         )
-        var newest = ConversationRecord(name: "Re-saved first")
-        newest.updatedAt = Date(timeIntervalSinceNow: 60)
-        store.save(newest)
-        failingFile = store.fileURL(for: newest.id).lastPathComponent
+        var failing = ConversationRecord(name: "Re-saved first")
+        failing.updatedAt = Date(timeIntervalSinceNow: 120)
+        var succeeding = ConversationRecord(name: "Re-saved second")
+        succeeding.updatedAt = Date(timeIntervalSinceNow: 60)
+        store.save(failing)
+        store.save(succeeding)
+        failingFile = store.fileURL(for: failing.id).lastPathComponent
+        attempts = []
 
         defaults.set(RetentionMode.lastNTurns.rawValue, forKey: UserDefaultsKey.retentionMode)
         store.applyRetentionMode()
 
+        // The failure must come first, with successful saves after it.
+        XCTAssertEqual(attempts.prefix(2), [
+            store.fileURL(for: failing.id).lastPathComponent,
+            store.fileURL(for: succeeding.id).lastPathComponent,
+        ])
         XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.persistenceFailureMessage)
     }
 
@@ -415,10 +426,27 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
         defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
         store.applyRetentionMode()
-        XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.purgeFailureMessage, "Switching to session only")
+        XCTAssertEqual(store.purgeErrorMessage, ConversationStore.purgeFailureMessage, "Switching to session only")
 
         // The next launch retries, and a new session-only chat must not hide the failure.
         let relaunched = ConversationStore(directory: directory, userDefaults: defaults)
-        XCTAssertEqual(relaunched.persistenceErrorMessage, ConversationStore.purgeFailureMessage, "Launching in session only")
+        XCTAssertEqual(relaunched.purgeErrorMessage, ConversationStore.purgeFailureMessage, "Launching in session only")
+    }
+
+    @MainActor
+    func testPurgeWarningSurvivesALaterSuccessfulSave() throws {
+        let directory = try makeStorageDirectory()
+        let defaults = makeTestUserDefaults()
+        let store = ConversationStore(directory: directory, userDefaults: defaults)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
+        store.applyRetentionMode()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
+        store.createAndActivate()
+
+        XCTAssertEqual(store.purgeErrorMessage, ConversationStore.purgeFailureMessage)
     }
 }

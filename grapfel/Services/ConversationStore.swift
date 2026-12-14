@@ -47,9 +47,14 @@ final class ConversationStore {
 
     nonisolated static let purgeFailureMessage = "Couldn’t delete some saved conversations. They may still be on this Mac."
 
+    /// Matches what is on disk (in session-only mode, what is in memory).
     private(set) var conversations: [ConversationRecord] = []
+    /// Newer versions of conversations whose last save failed, kept for this session.
+    private(set) var unsaved: [UUID: ConversationRecord] = [:]
     private(set) var activeID: UUID?
     var persistenceErrorMessage: String?
+    /// Separate from save failures so that a later successful save cannot clear it.
+    var purgeErrorMessage: String?
 
     private let directory: URL
     private let userDefaults: UserDefaults
@@ -57,7 +62,19 @@ final class ConversationStore {
     private let setTemporaryFilePermissions: (URL) throws -> Void
 
     var active: ConversationRecord? {
-        conversations.first { $0.id == activeID }
+        activeID.flatMap(record(for:))
+    }
+
+    /// The latest version of a conversation, including changes that could not be saved.
+    func record(for id: UUID) -> ConversationRecord? {
+        unsaved[id] ?? conversations.first { $0.id == id }
+    }
+
+    /// All conversations as the user last saw them, for display and export.
+    var sessionConversations: [ConversationRecord] {
+        conversations
+            .map { unsaved[$0.id] ?? $0 }
+            .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private var currentRetentionMode: RetentionMode {
@@ -115,7 +132,7 @@ final class ConversationStore {
         let url = fileURL(for: bounded.id)
         if currentRetentionMode == .sessionOnly {
             try? FileManager.default.removeItem(at: url)
-            upsertInMemoryRecord(bounded)
+            markSaved(bounded)
             return true
         }
 
@@ -129,13 +146,22 @@ final class ConversationStore {
             // the record consistent; failing them must not suppress the memory update.
             try? setTemporaryFilePermissions(tempURL)
             _ = try replaceItemAt(url, tempURL)
-            upsertInMemoryRecord(bounded)
-            persistenceErrorMessage = nil
+            markSaved(bounded)
             return true
         } catch {
             try? FileManager.default.removeItem(at: tempURL)
+            unsaved[bounded.id] = bounded
             persistenceErrorMessage = Self.persistenceFailureMessage
             return false
+        }
+    }
+
+    private func markSaved(_ record: ConversationRecord) {
+        upsertInMemoryRecord(record)
+        unsaved[record.id] = nil
+        // The warning stays while any other conversation is still unsaved.
+        if unsaved.isEmpty {
+            persistenceErrorMessage = nil
         }
     }
 
@@ -162,6 +188,7 @@ final class ConversationStore {
     func delete(_ record: ConversationRecord) {
         try? FileManager.default.removeItem(at: fileURL(for: record.id))
         conversations.removeAll { $0.id == record.id }
+        unsaved[record.id] = nil
         if activeID == record.id {
             if let first = conversations.first {
                 activeID = first.id
@@ -172,7 +199,7 @@ final class ConversationStore {
     }
 
     func rename(_ id: UUID, to name: String) {
-        guard var record = conversations.first(where: { $0.id == id }) else { return }
+        guard var record = record(for: id) else { return }
         record.name = name
         save(record)
     }
@@ -182,6 +209,9 @@ final class ConversationStore {
         case .sessionOnly:
             let activeConversation = active
             purgeStoredConversations()
+            // Memory is now the only copy, so nothing is pending a save.
+            unsaved = [:]
+            persistenceErrorMessage = nil
             if let activeConversation {
                 conversations = [activeConversation]
                 activeID = activeConversation.id
@@ -192,13 +222,8 @@ final class ConversationStore {
         case .lastNTurns, .unlimited:
             // Re-save in place: a record whose save fails must stay in memory, which may
             // be its only copy when leaving session-only mode.
-            var resaveFailed = false
-            for record in conversations {
-                if !save(record) { resaveFailed = true }
-            }
-            // A later successful re-save must not hide an earlier failure.
-            if resaveFailed {
-                persistenceErrorMessage = Self.persistenceFailureMessage
+            for record in sessionConversations {
+                save(record)
             }
         }
 
@@ -307,7 +332,7 @@ final class ConversationStore {
             }
         }
 
-        persistenceErrorMessage = failed ? Self.purgeFailureMessage : nil
+        purgeErrorMessage = failed ? Self.purgeFailureMessage : nil
     }
 
     /// Sits beside the conversations directory (Application Support/grapfel/conversation.json

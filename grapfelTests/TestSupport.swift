@@ -59,6 +59,26 @@ final class ControlledStreamLanguageModelClient: @unchecked Sendable, LanguageMo
     }
 }
 
+/// Holds each completion until the test releases it, ignoring cancellation, so the test
+/// controls the order in which overlapping requests finish.
+final class HeldCompletionClient: @unchecked Sendable, LanguageModelClientProtocol {
+    @MainActor private(set) var pending: [CheckedContinuation<CompletionResult, Never>] = []
+
+    @MainActor
+    func complete(messages: [ChatMessage], settings: GenerationSettings) async throws -> CompletionResult {
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    @MainActor
+    func finish(_ index: Int, with content: String) {
+        pending[index].resume(returning: CompletionResult(content: content, finishReason: .stop, refusal: nil, usage: nil))
+    }
+
+    func stream(messages: [ChatMessage], settings: GenerationSettings) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
+
 enum TestError: LocalizedError {
     case expectedFailure
 

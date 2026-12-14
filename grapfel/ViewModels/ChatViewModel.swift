@@ -28,6 +28,9 @@ class ChatViewModel {
     private let userDefaults: UserDefaults
     private var sendTask: Task<Void, Never>?
     private var displayedConversationID: UUID?
+    /// Request identity: which send owns the loading state, and which is newest per conversation.
+    private var latestRequestID: UUID?
+    private var latestRequestByConversation: [UUID?: UUID] = [:]
 
     /// Character budget for all attached file content combined (~2 000 tokens).
     static let fileContentCharBudget = 8_000
@@ -104,7 +107,9 @@ class ChatViewModel {
     func loadConversation(_ record: ConversationRecord) {
         sendTask?.cancel()
         displayedConversationID = record.id
-        history = record.messages
+        // Prefer a newer unsaved copy over the one on disk.
+        let latest = historyFileURL == nil ? conversationStore.record(for: record.id) ?? record : record
+        history = latest.messages
         streamingContent = ""
         prompt = ""
         attachedFiles = []
@@ -132,6 +137,19 @@ class ChatViewModel {
         let isDisplayingTargetConversation: () -> Bool = {
             self.historyFileURL != nil || targetConversationID == nil || self.displayedConversationID == targetConversationID
         }
+
+        let requestID = UUID()
+        latestRequestID = requestID
+        latestRequestByConversation[targetConversationID] = requestID
+        // A newer send to the same conversation makes this one's history stale.
+        let isSuperseded: () -> Bool = {
+            self.latestRequestByConversation[targetConversationID] != requestID
+        }
+        // Loading, streaming and annotation state belong to the newest request only.
+        let ownsTransientState: () -> Bool = {
+            self.latestRequestID == requestID && isDisplayingTargetConversation()
+        }
+        var requestFinishReason = FinishReason.stop
 
         isLoading = true
         streamingContent = ""
@@ -166,31 +184,35 @@ class ChatViewModel {
                     switch event {
                     case .token(let chunk):
                         accumulatedAssistantContent += chunk
-                        if isDisplayingTargetConversation() {
+                        if ownsTransientState() {
                             streamingContent = accumulatedAssistantContent
                         }
                     case .replacement(let content):
                         accumulatedAssistantContent = content
-                        if isDisplayingTargetConversation() {
+                        if ownsTransientState() {
                             streamingContent = content
                         }
                     case .done(let reason, let refusal):
-                        if isDisplayingTargetConversation() {
+                        requestFinishReason = reason
+                        if ownsTransientState() {
                             finishReason = reason
                         }
                         streamRefusal = refusal
                     case .usage(let info):
-                        if isDisplayingTargetConversation() {
+                        if ownsTransientState() {
                             lastUsage = info
                         }
                     }
                 }
-                assistantContent = accumulatedAssistantContent.isEmpty && finishReason == .contentFilter
+                // A cancelled stream ends without throwing.
+                try Task.checkCancellation()
+                assistantContent = accumulatedAssistantContent.isEmpty && requestFinishReason == .contentFilter
                     ? (streamRefusal ?? "[Content filtered by on-device policy]")
                     : accumulatedAssistantContent
             } else {
                 let result = try await modelClient.complete(messages: messages, settings: requestSettings)
-                if isDisplayingTargetConversation() {
+                requestFinishReason = result.finishReason
+                if ownsTransientState() {
                     finishReason = result.finishReason
                     lastUsage = result.usage
                 }
@@ -198,14 +220,14 @@ class ChatViewModel {
                     ? (result.refusal ?? "[Content filtered by on-device policy]")
                     : result.content
             }
-            if isDisplayingTargetConversation() {
-                responseAnnotation = finishReason == .length
+            if ownsTransientState() {
+                responseAnnotation = requestFinishReason == .length
                     ? "Response was truncated at the token limit."
                     : nil
             }
             workingHistory.append(ChatMessage(role: .assistant, content: assistantContent))
         } catch LocalModelError.rateLimited {
-            if isDisplayingTargetConversation() {
+            if ownsTransientState() {
                 finishReason = .stop
                 responseAnnotation = nil
                 lastUsage = nil
@@ -214,14 +236,14 @@ class ChatViewModel {
         } catch LocalModelError.deviceNotEligible,
                 LocalModelError.appleIntelligenceNotEnabled,
                 LocalModelError.modelNotReady {
-            if isDisplayingTargetConversation() {
+            if ownsTransientState() {
                 finishReason = .stop
                 responseAnnotation = nil
                 lastUsage = nil
             }
             workingHistory.append(ChatMessage(role: .assistant, content: "Apple Intelligence is not available. Check that it's enabled in System Settings → Apple Intelligence & Siri."))
         } catch LocalModelError.contentFiltered(let explanation) {
-            if isDisplayingTargetConversation() {
+            if ownsTransientState() {
                 finishReason = .contentFilter
                 responseAnnotation = nil
                 lastUsage = nil
@@ -231,7 +253,7 @@ class ChatViewModel {
                 content: explanation ?? "[Response blocked by on-device content policy]"
             ))
         } catch LocalModelError.contextWindowExceeded {
-            if isDisplayingTargetConversation() {
+            if ownsTransientState() {
                 finishReason = .length
                 responseAnnotation = "The request exceeded the on-device model's context window."
                 lastUsage = nil
@@ -241,6 +263,7 @@ class ChatViewModel {
                 content: "This request is too large for the on-device model. Try removing an attachment or starting a new conversation."
             ))
         } catch is CancellationError {
+            if isSuperseded() { return }
             if !accumulatedAssistantContent.isEmpty {
                 workingHistory.append(ChatMessage(role: .assistant, content: accumulatedAssistantContent))
                 saveHistory(workingHistory, activeConversationID: targetConversationID)
@@ -251,12 +274,14 @@ class ChatViewModel {
             if isDisplayingTargetConversation() {
                 history = workingHistory
             }
-            streamingContent = ""
-            isLoading = false
-            attachedFiles = []
+            if ownsTransientState() {
+                streamingContent = ""
+                isLoading = false
+                attachedFiles = []
+            }
             return
         } catch {
-            if isDisplayingTargetConversation() {
+            if ownsTransientState() {
                 finishReason = .stop
                 responseAnnotation = nil
                 lastUsage = nil
@@ -264,12 +289,15 @@ class ChatViewModel {
             workingHistory.append(ChatMessage(role: .assistant, content: "Error: \(error.localizedDescription)"))
         }
 
+        if isSuperseded() { return }
         if isDisplayingTargetConversation() {
             history = workingHistory
         }
-        streamingContent = ""
-        isLoading = false
-        attachedFiles = []
+        if ownsTransientState() {
+            streamingContent = ""
+            isLoading = false
+            attachedFiles = []
+        }
         saveHistory(workingHistory, activeConversationID: targetConversationID)
     }
 
@@ -310,7 +338,7 @@ class ChatViewModel {
     private func saveToStore(_ historyToSave: [ChatMessage], activeConversationID: UUID?) {
         let recordID = activeConversationID ?? conversationStore.activeID
         guard let recordID,
-              var record = conversationStore.conversations.first(where: { $0.id == recordID }) else { return }
+              var record = conversationStore.record(for: recordID) else { return }
         if record.name == "New conversation",
            let first = historyToSave.first(where: { $0.role == .user }) {
             record.name = ConversationTitleFormatter.title(for: first.content)
