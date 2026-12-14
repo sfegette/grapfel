@@ -23,9 +23,18 @@ final class ChatViewModelTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    /// Keeps tests off ConversationStore.shared, which reads and writes real user data.
+    @MainActor
+    private func makeIsolatedStore() -> ConversationStore {
+        ConversationStore(
+            directory: tempDirectory.appendingPathComponent("store/conversations"),
+            userDefaults: makeTestUserDefaults()
+        )
+    }
+
     @MainActor
     func testInitialState() {
-        let vm = ChatViewModel(historyFileURL: historyFileURL)
+        let vm = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
 
         XCTAssertEqual(vm.prompt, "")
         XCTAssertTrue(vm.history.isEmpty)
@@ -40,7 +49,7 @@ final class ChatViewModelTests: XCTestCase {
     @MainActor
     func testSendWithEmptyPromptDoesNothing() async {
         let client = MockLanguageModelClient()
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.prompt = "   "
 
         await vm.send()
@@ -60,7 +69,7 @@ final class ChatViewModelTests: XCTestCase {
             usage: UsageInfo(promptTokens: 12, completionTokens: 34, totalTokens: 46)
         )
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = false
         vm.prompt = "hello"
 
@@ -76,7 +85,7 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isLoading)
         XCTAssertTrue(vm.attachedFiles.isEmpty)
 
-        let reloaded = ChatViewModel(historyFileURL: historyFileURL)
+        let reloaded = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         XCTAssertEqual(reloaded.history.map { $0.content }, ["hello", "Hello back"])
     }
 
@@ -85,7 +94,7 @@ final class ChatViewModelTests: XCTestCase {
         let client = MockLanguageModelClient()
         client.completeError = TestError.expectedFailure
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = false
         vm.prompt = "hello"
         vm.lastUsage = UsageInfo(promptTokens: 1, completionTokens: 1, totalTokens: 2)
@@ -111,7 +120,7 @@ final class ChatViewModelTests: XCTestCase {
         ]
         try JSONEncoder().encode(existing).write(to: historyFileURL)
 
-        let vm = ChatViewModel(historyFileURL: historyFileURL)
+        let vm = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.prompt = "pending"
         vm.streamingContent = "partial"
         vm.attachedFiles = [tempDirectory.appendingPathComponent("file.txt")]
@@ -142,7 +151,7 @@ final class ChatViewModelTests: XCTestCase {
         let oversizedText = String(repeating: "a", count: ChatViewModel.fileContentCharBudget + 500)
         try writeFile(at: fileURL, contents: oversizedText)
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = false
         vm.prompt = "summarize this"
         vm.attachedFiles = [fileURL]
@@ -170,7 +179,7 @@ final class ChatViewModelTests: XCTestCase {
         ]
         client.streamEvents = events
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = true
         vm.prompt = "hello"
 
@@ -189,7 +198,7 @@ final class ChatViewModelTests: XCTestCase {
         client.streamEvents = [.token("Partial")]
         client.streamError = CancellationError()
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = true
         vm.prompt = "hello"
 
@@ -200,7 +209,7 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isLoading)
         XCTAssertEqual(vm.streamingContent, "")
 
-        let reloaded = ChatViewModel(historyFileURL: historyFileURL)
+        let reloaded = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         XCTAssertEqual(reloaded.history.map(\.content), ["hello", "Partial"])
     }
 
@@ -209,7 +218,7 @@ final class ChatViewModelTests: XCTestCase {
         let client = MockLanguageModelClient()
         client.streamError = CancellationError()
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = true
         vm.prompt = "hello"
 
@@ -219,7 +228,7 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isLoading)
         XCTAssertEqual(vm.streamingContent, "")
 
-        let reloaded = ChatViewModel(historyFileURL: historyFileURL)
+        let reloaded = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         XCTAssertTrue(reloaded.history.isEmpty)
     }
 
@@ -228,13 +237,13 @@ final class ChatViewModelTests: XCTestCase {
         let client = MockLanguageModelClient()
         client.completeError = TestError.expectedFailure
 
-        let vm = ChatViewModel(modelClient: client, historyFileURL: historyFileURL)
+        let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         vm.options.streaming = false
         vm.prompt = "hello"
 
         await vm.send()
 
-        let reloaded = ChatViewModel(historyFileURL: historyFileURL)
+        let reloaded = ChatViewModel(conversationStore: makeIsolatedStore(), historyFileURL: historyFileURL)
         XCTAssertEqual(reloaded.history.map(\.content), ["hello", "Error: Expected failure"])
     }
 
@@ -326,5 +335,52 @@ final class ChatViewModelTests: XCTestCase {
         // The deleted conversation must not reappear in the store.
         XCTAssertNil(store.conversations.first(where: { $0.id == target.id }))
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(for: target.id).path))
+    }
+
+    // The other ordering of the in-flight delete: the reply completes normally.
+    @MainActor
+    func testReplyCompletingAfterConversationIsDeletedLeavesNoGhostRecord() async throws {
+        let store = makeIsolatedStore()
+        let target = try XCTUnwrap(store.active)
+        let client = ControlledStreamLanguageModelClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: store)
+        vm.options.streaming = true
+        vm.prompt = "go"
+        let send = Task { await vm.send() }
+
+        while client.continuation == nil { await Task.yield() }
+        store.delete(target)
+        client.continuation?.yield(.token("Late reply"))
+        client.continuation?.finish()
+        await send.value
+
+        XCTAssertFalse(store.conversations.contains { $0.id == target.id })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(for: target.id).path))
+    }
+
+    // Covers a reply that finishes before the switch's cancellation reaches it.
+    @MainActor
+    func testReplyCompletingAfterSwitchIsSavedToItsOriginalConversation() async throws {
+        let store = makeIsolatedStore()
+        let first = try XCTUnwrap(store.active)
+        let client = ControlledStreamLanguageModelClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: store)
+        vm.options.streaming = true
+        vm.prompt = "hello"
+        let send = Task { await vm.send() }
+
+        while client.continuation == nil { await Task.yield() }
+        store.createAndActivate()
+        let second = try XCTUnwrap(store.active)
+        vm.loadConversation(second)
+        client.continuation?.yield(.token("Done"))
+        client.continuation?.finish()
+        await send.value
+
+        let saved = try XCTUnwrap(store.conversations.first { $0.id == first.id })
+        XCTAssertEqual(saved.messages.map(\.content), ["hello", "Done"])
+        XCTAssertEqual(saved.name, "hello")
+        XCTAssertTrue(store.conversations.first { $0.id == second.id }?.messages.isEmpty == true)
+        XCTAssertTrue(vm.history.isEmpty)
     }
 }

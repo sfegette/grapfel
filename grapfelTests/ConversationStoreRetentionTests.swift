@@ -312,4 +312,27 @@ final class ConversationStoreRetentionTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacyURL.path))
     }
+
+    @MainActor
+    func testSavedConversationsReloadNewestFirstWithOwnerOnlyPermissions() throws {
+        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let defaults = makeTestUserDefaults()
+        let store = ConversationStore(directory: directory, userDefaults: defaults)
+        var older = ConversationRecord(name: "Older", messages: [ChatMessage(role: .user, content: "One")])
+        older.updatedAt = Date(timeIntervalSinceNow: 60)
+        var newer = ConversationRecord(name: "Newer", messages: [ChatMessage(role: .user, content: "Two")])
+        newer.updatedAt = Date(timeIntervalSinceNow: 120)
+        store.save(newer)
+        store.save(older)
+
+        let reloaded = ConversationStore(directory: directory, userDefaults: defaults)
+
+        XCTAssertEqual(reloaded.conversations.prefix(2).map(\.name), ["Newer", "Older"])
+        XCTAssertEqual(reloaded.activeID, newer.id)
+        for (path, expected) in [(directory.path, 0o700), (reloaded.fileURL(for: newer.id).path, 0o600)] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: path)
+            let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+            XCTAssertEqual(permissions & 0o777, expected, path)
+        }
+    }
 }
