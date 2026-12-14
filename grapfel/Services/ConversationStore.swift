@@ -150,6 +150,11 @@ final class ConversationStore {
     func createAndActivate() {
         let record = ConversationRecord()
         save(record)
+        // A failed save must not leave activeID pointing at no record. An empty new
+        // conversation has no on-disk state to diverge from, so keep it for this session.
+        if !conversations.contains(where: { $0.id == record.id }) {
+            upsertInMemoryRecord(record)
+        }
         activeID = record.id
     }
 
@@ -184,9 +189,9 @@ final class ConversationStore {
                 activeID = nil
             }
         case .lastNTurns, .unlimited:
-            let currentRecords = conversations
-            conversations = []
-            for record in currentRecords {
+            // Re-save in place: a record whose save fails must stay in memory, which may
+            // be its only copy when leaving session-only mode.
+            for record in conversations {
                 save(record)
             }
         }

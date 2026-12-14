@@ -239,4 +239,47 @@ final class ConversationStoreRetentionTests: XCTestCase {
         let persisted = try decoder.decode(ConversationRecord.self, from: data)
         XCTAssertEqual(persisted.messages.first?.content, "Original")
     }
+
+    @MainActor
+    func testFailedSaveOfNewConversationStillLeavesAnActiveRecord() throws {
+        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        var shouldFailReplacement = false
+        let store = ConversationStore(
+            directory: directory,
+            userDefaults: makeTestUserDefaults(),
+            replaceItemAt: { destination, replacement in
+                if shouldFailReplacement { throw TestError.expectedFailure }
+                return try FileManager.default.replaceItemAt(destination, withItemAt: replacement)
+            }
+        )
+        let previousID = store.activeID
+
+        shouldFailReplacement = true
+        store.createAndActivate()
+
+        XCTAssertNotEqual(store.activeID, previousID)
+        XCTAssertNotNil(store.active)
+        XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.persistenceFailureMessage)
+    }
+
+    @MainActor
+    func testFailedResaveOnRetentionChangeKeepsSessionConversationInMemory() throws {
+        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let defaults = makeTestUserDefaults()
+        defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
+        let store = ConversationStore(
+            directory: directory,
+            userDefaults: defaults,
+            replaceItemAt: { _, _ in throw TestError.expectedFailure }
+        )
+        let record = ConversationRecord(name: "Only copy", messages: [ChatMessage(role: .user, content: "Keep me")])
+        store.save(record)
+        store.activate(record.id)
+
+        defaults.set(RetentionMode.unlimited.rawValue, forKey: UserDefaultsKey.retentionMode)
+        store.applyRetentionMode()
+
+        XCTAssertEqual(store.active?.id, record.id)
+        XCTAssertEqual(store.active?.messages.first?.content, "Keep me")
+    }
 }
