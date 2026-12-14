@@ -45,6 +45,8 @@ final class ConversationStore {
     nonisolated static let maxTurns = 50
     nonisolated static let persistenceFailureMessage = "Couldn’t save this conversation. It remains open for this session, but your latest changes may be missing after you quit."
 
+    nonisolated static let purgeFailureMessage = "Couldn’t delete some saved conversations. They may still be on this Mac."
+
     private(set) var conversations: [ConversationRecord] = []
     private(set) var activeID: UUID?
     var persistenceErrorMessage: String?
@@ -114,7 +116,6 @@ final class ConversationStore {
         if currentRetentionMode == .sessionOnly {
             try? FileManager.default.removeItem(at: url)
             upsertInMemoryRecord(bounded)
-            persistenceErrorMessage = nil
             return true
         }
 
@@ -191,8 +192,13 @@ final class ConversationStore {
         case .lastNTurns, .unlimited:
             // Re-save in place: a record whose save fails must stay in memory, which may
             // be its only copy when leaving session-only mode.
+            var resaveFailed = false
             for record in conversations {
-                save(record)
+                if !save(record) { resaveFailed = true }
+            }
+            // A later successful re-save must not hide an earlier failure.
+            if resaveFailed {
+                persistenceErrorMessage = Self.persistenceFailureMessage
             }
         }
 
@@ -237,11 +243,11 @@ final class ConversationStore {
         }
 
         let oldURL = legacyConversationFileURL()
-        guard FileManager.default.fileExists(atPath: oldURL.path),
-              let data = try? Data(contentsOf: oldURL),
-              let messages = try? JSONDecoder().decode([ChatMessage].self, from: data),
-              !messages.isEmpty
-        else {
+        // A file that cannot be read or decoded may still hold history, so leave it in place.
+        guard let data = try? Data(contentsOf: oldURL),
+              let messages = try? JSONDecoder().decode([ChatMessage].self, from: data)
+        else { return }
+        guard !messages.isEmpty else {
             try? FileManager.default.removeItem(at: oldURL)
             return
         }
@@ -280,17 +286,28 @@ final class ConversationStore {
         return Array(messages.suffix(maxMessages))
     }
 
+    /// Deletes all stored conversations and reports whether any could not be removed.
     private func purgeStoredConversations() {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return }
+        let fileManager = FileManager.default
+        var targets = [legacyConversationFileURL()]
+        var failed = false
 
-        for file in files where file.pathExtension == "json" {
-            try? FileManager.default.removeItem(at: file)
+        do {
+            targets += try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+        } catch {
+            failed = fileManager.fileExists(atPath: directory.path)
         }
 
-        try? FileManager.default.removeItem(at: legacyConversationFileURL())
+        for file in targets where fileManager.fileExists(atPath: file.path) {
+            do {
+                try fileManager.removeItem(at: file)
+            } catch {
+                failed = true
+            }
+        }
+
+        persistenceErrorMessage = failed ? Self.purgeFailureMessage : nil
     }
 
     /// Sits beside the conversations directory (Application Support/grapfel/conversation.json

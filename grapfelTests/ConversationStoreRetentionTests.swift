@@ -335,4 +335,90 @@ final class ConversationStoreRetentionTests: XCTestCase {
             XCTAssertEqual(permissions & 0o777, expected, path)
         }
     }
+
+    @MainActor
+    func testUndecodableLegacyConversationIsKept() throws {
+        let root = try makeTemporaryDirectory()
+        let legacyURL = root.appendingPathComponent("conversation.json")
+        let damaged = Data("not a conversation".utf8)
+        try damaged.write(to: legacyURL)
+
+        _ = ConversationStore(
+            directory: root.appendingPathComponent("conversations"),
+            userDefaults: makeTestUserDefaults()
+        )
+
+        XCTAssertEqual(try? Data(contentsOf: legacyURL), damaged)
+    }
+
+    @MainActor
+    func testUnreadableLegacyConversationIsKept() throws {
+        let root = try makeTemporaryDirectory()
+        let legacyURL = root.appendingPathComponent("conversation.json")
+        try JSONEncoder().encode([ChatMessage(role: .user, content: "Locked")]).write(to: legacyURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: legacyURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: legacyURL.path) }
+
+        _ = ConversationStore(
+            directory: root.appendingPathComponent("conversations"),
+            userDefaults: makeTestUserDefaults()
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    @MainActor
+    func testEmptyLegacyConversationIsRemoved() throws {
+        let root = try makeTemporaryDirectory()
+        let legacyURL = root.appendingPathComponent("conversation.json")
+        try Data("[]".utf8).write(to: legacyURL)
+
+        _ = ConversationStore(
+            directory: root.appendingPathComponent("conversations"),
+            userDefaults: makeTestUserDefaults()
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    @MainActor
+    func testRetentionChangeKeepsWarningWhenALaterResaveSucceeds() throws {
+        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let defaults = makeTestUserDefaults()
+        var failingFile: String?
+        let store = ConversationStore(
+            directory: directory,
+            userDefaults: defaults,
+            replaceItemAt: { destination, replacement in
+                if destination.lastPathComponent == failingFile { throw TestError.expectedFailure }
+                return try FileManager.default.replaceItemAt(destination, withItemAt: replacement)
+            }
+        )
+        var newest = ConversationRecord(name: "Re-saved first")
+        newest.updatedAt = Date(timeIntervalSinceNow: 60)
+        store.save(newest)
+        failingFile = store.fileURL(for: newest.id).lastPathComponent
+
+        defaults.set(RetentionMode.lastNTurns.rawValue, forKey: UserDefaultsKey.retentionMode)
+        store.applyRetentionMode()
+
+        XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.persistenceFailureMessage)
+    }
+
+    @MainActor
+    func testSessionOnlyPurgeFailureIsReported() throws {
+        let directory = try makeTemporaryDirectory().appendingPathComponent("conversations")
+        let defaults = makeTestUserDefaults()
+        let store = ConversationStore(directory: directory, userDefaults: defaults)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+
+        defaults.set(RetentionMode.sessionOnly.rawValue, forKey: UserDefaultsKey.retentionMode)
+        store.applyRetentionMode()
+        XCTAssertEqual(store.persistenceErrorMessage, ConversationStore.purgeFailureMessage, "Switching to session only")
+
+        // The next launch retries, and a new session-only chat must not hide the failure.
+        let relaunched = ConversationStore(directory: directory, userDefaults: defaults)
+        XCTAssertEqual(relaunched.persistenceErrorMessage, ConversationStore.purgeFailureMessage, "Launching in session only")
+    }
 }
