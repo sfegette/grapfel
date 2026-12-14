@@ -282,4 +282,34 @@ final class ConversationStoreRetentionTests: XCTestCase {
         XCTAssertEqual(store.active?.id, record.id)
         XCTAssertEqual(store.active?.messages.first?.content, "Keep me")
     }
+
+    @MainActor
+    func testLegacyConversationBesideStorageDirectoryIsImportedThenRemoved() throws {
+        let root = try makeTemporaryDirectory()
+        let legacyURL = root.appendingPathComponent("conversation.json")
+        try JSONEncoder().encode([ChatMessage(role: .user, content: "Legacy prompt")]).write(to: legacyURL)
+
+        let store = ConversationStore(
+            directory: root.appendingPathComponent("conversations"),
+            userDefaults: makeTestUserDefaults()
+        )
+
+        XCTAssertEqual(store.active?.messages.map(\.content), ["Legacy prompt"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    @MainActor
+    func testLegacyConversationIsKeptWhenImportCannotBeSaved() throws {
+        let root = try makeTemporaryDirectory()
+        let legacyURL = root.appendingPathComponent("conversation.json")
+        try JSONEncoder().encode([ChatMessage(role: .user, content: "Legacy prompt")]).write(to: legacyURL)
+
+        _ = ConversationStore(
+            directory: root.appendingPathComponent("conversations"),
+            userDefaults: makeTestUserDefaults(),
+            replaceItemAt: { _, _ in throw TestError.expectedFailure }
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
 }

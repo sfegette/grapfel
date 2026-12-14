@@ -51,7 +51,6 @@ final class ConversationStore {
 
     private let directory: URL
     private let userDefaults: UserDefaults
-    private let fallbackSupportDirectory: URL
     private let replaceItemAt: (URL, URL) throws -> URL?
     private let setTemporaryFilePermissions: (URL) throws -> Void
 
@@ -77,13 +76,11 @@ final class ConversationStore {
         self.userDefaults = userDefaults
         self.replaceItemAt = replaceItemAt
         self.setTemporaryFilePermissions = setTemporaryFilePermissions
-        self.fallbackSupportDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("grapfel", isDirectory: true)
         if let dir = directory {
             self.directory = dir
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? fallbackSupportDirectory
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("grapfel", isDirectory: true)
             self.directory = support.appendingPathComponent("grapfel/conversations", isDirectory: true)
         }
         try? FileManager.default.createDirectory(
@@ -108,7 +105,9 @@ final class ConversationStore {
         activeID = id
     }
 
-    func save(_ record: ConversationRecord) {
+    /// Returns false when the record could not be written.
+    @discardableResult
+    func save(_ record: ConversationRecord) -> Bool {
         var bounded = record
         bounded.messages = applyRetentionLimit(to: bounded.messages)
         let url = fileURL(for: bounded.id)
@@ -116,7 +115,7 @@ final class ConversationStore {
             try? FileManager.default.removeItem(at: url)
             upsertInMemoryRecord(bounded)
             persistenceErrorMessage = nil
-            return
+            return true
         }
 
         let tempURL = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
@@ -131,10 +130,11 @@ final class ConversationStore {
             _ = try replaceItemAt(url, tempURL)
             upsertInMemoryRecord(bounded)
             persistenceErrorMessage = nil
+            return true
         } catch {
             try? FileManager.default.removeItem(at: tempURL)
             persistenceErrorMessage = Self.persistenceFailureMessage
-            return
+            return false
         }
     }
 
@@ -250,8 +250,10 @@ final class ConversationStore {
             ?? "Imported conversation"
         var record = ConversationRecord(name: firstName, messages: messages)
         record.updatedAt = Date()
-        save(record)
-        try? FileManager.default.removeItem(at: oldURL)
+        // Keep the legacy file for a later launch if the import did not reach disk.
+        if save(record) {
+            try? FileManager.default.removeItem(at: oldURL)
+        }
     }
 
     private func encoder() -> JSONEncoder {
@@ -291,9 +293,9 @@ final class ConversationStore {
         try? FileManager.default.removeItem(at: legacyConversationFileURL())
     }
 
+    /// Sits beside the conversations directory (Application Support/grapfel/conversation.json
+    /// by default), so an injected storage directory never touches the real user file.
     private func legacyConversationFileURL() -> URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fallbackSupportDirectory
-        return support.appendingPathComponent("grapfel/conversation.json")
+        directory.deletingLastPathComponent().appendingPathComponent("conversation.json")
     }
 }
