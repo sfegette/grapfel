@@ -3,9 +3,11 @@ import Foundation
 struct MarkdownSegment: Identifiable, Equatable {
     /// Stable identity derived from content so that `ForEach` can reuse views
     /// across re-segmentation calls instead of creating fresh nodes every token.
-    var id: String { "\(isCode ? "code" : "text"):\(text)" }
+    /// Identical segments in one reply are told apart by an occurrence count.
+    var id: String { "\(isCode ? "code" : "text"):\(occurrence):\(text)" }
     let text: String
     let isCode: Bool
+    var occurrence: Int = 0
 }
 
 enum MarkdownBlockKind: Equatable {
@@ -73,17 +75,25 @@ enum MarkdownSegmenter {
     static func segments(of source: String) -> [MarkdownSegment] {
         var result: [MarkdownSegment] = []
         var remaining = source
+        var seen: [String: Int] = [:]
+
+        func append(_ text: String, isCode: Bool) {
+            let key = "\(isCode):\(text)"
+            let count = seen[key, default: 0]
+            seen[key] = count + 1
+            result.append(MarkdownSegment(text: text, isCode: isCode, occurrence: count))
+        }
 
         while !remaining.isEmpty {
             guard let openRange = remaining.range(of: "```") else {
                 let trimmed = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { result.append(MarkdownSegment(text: trimmed, isCode: false)) }
+                if !trimmed.isEmpty { append(trimmed, isCode: false) }
                 break
             }
 
             let before = String(remaining[..<openRange.lowerBound])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !before.isEmpty { result.append(MarkdownSegment(text: before, isCode: false)) }
+            if !before.isEmpty { append(before, isCode: false) }
 
             remaining = String(remaining[openRange.upperBound...])
 
@@ -97,12 +107,12 @@ enum MarkdownSegmenter {
             if let closeRange = remaining.range(of: "```") {
                 let code = String(remaining[..<closeRange.lowerBound])
                     .trimmingCharacters(in: .newlines)
-                if !code.isEmpty { result.append(MarkdownSegment(text: code, isCode: true)) }
+                if !code.isEmpty { append(code, isCode: true) }
                 remaining = String(remaining[closeRange.upperBound...])
                 if remaining.hasPrefix("\n") { remaining = String(remaining.dropFirst()) }
             } else {
                 let code = remaining.trimmingCharacters(in: .newlines)
-                if !code.isEmpty { result.append(MarkdownSegment(text: code, isCode: true)) }
+                if !code.isEmpty { append(code, isCode: true) }
                 break
             }
         }

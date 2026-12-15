@@ -132,3 +132,16 @@ final class SystemPromptStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), invalidData)
     }
 }
+
+final class SystemPromptCompositionTests: XCTestCase {
+    func testComposesRoleThenRulesSeparatedByBlankLine() {
+        XCTAssertEqual(SystemPromptComposer.compose(role: "Be a pirate.", rules: "Keep it short."),
+                       "Be a pirate.\n\nKeep it short.")
+    }
+
+    func testOmitsEmptyParts() {
+        XCTAssertEqual(SystemPromptComposer.compose(role: "", rules: "Rules only."), "Rules only.")
+        XCTAssertEqual(SystemPromptComposer.compose(role: "Role only.", rules: ""), "Role only.")
+        XCTAssertEqual(SystemPromptComposer.compose(role: "", rules: ""), "")
+    }
+}

@@ -1,5 +1,4 @@
 import XCTest
-@testable import grapfel
 
 final class DiagnosticsReportTests: XCTestCase {
     func testReportListsVersionsAndErrorLines() {

@@ -69,3 +69,18 @@ final class MarkdownSegmenterTests: XCTestCase {
         XCTAssertEqual(segments.map(\.isCode), [false])
     }
 }
+
+extension MarkdownSegmenterTests {
+    func testIdenticalSegmentsGetDistinctIdentities() {
+        let source = "```\nlet x = 1\n```\n\n```\nlet x = 1\n```"
+        let segments = MarkdownSegmenter.segments(of: source)
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(Set(segments.map(\.id)).count, 2)
+    }
+
+    func testSegmentIdentityIsStableWhenLaterContentGrows() {
+        let early = MarkdownSegmenter.segments(of: "```\nlet x = 1\n```\n\nTail")
+        let later = MarkdownSegmenter.segments(of: "```\nlet x = 1\n```\n\nTail grows longer")
+        XCTAssertEqual(early.first?.id, later.first?.id)
+    }
+}
