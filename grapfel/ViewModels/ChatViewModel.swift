@@ -28,6 +28,9 @@ class ChatViewModel {
     private let userDefaults: UserDefaults
     private var sendTask: Task<Void, Never>?
     private var displayedConversationID: UUID?
+    /// Bumped whenever the displayed conversation is reloaded, so a request started before
+    /// the reload cannot touch the new view's draft, attachments or history.
+    private var displayGeneration = 0
     /// Request identity: which send owns the loading state, and which is newest per conversation.
     private var latestRequestID: UUID?
     private var latestRequestByConversation: [UUID?: UUID] = [:]
@@ -106,6 +109,7 @@ class ChatViewModel {
 
     func loadConversation(_ record: ConversationRecord) {
         sendTask?.cancel()
+        displayGeneration += 1
         displayedConversationID = record.id
         // Prefer a newer unsaved copy over the one on disk.
         let latest = historyFileURL == nil ? conversationStore.record(for: record.id) ?? record : record
@@ -134,8 +138,10 @@ class ChatViewModel {
         var workingHistory = history
         var accumulatedAssistantContent = ""
 
+        let requestGeneration = displayGeneration
         let isDisplayingTargetConversation: () -> Bool = {
-            self.historyFileURL != nil || targetConversationID == nil || self.displayedConversationID == targetConversationID
+            self.displayGeneration == requestGeneration
+                && (self.historyFileURL != nil || targetConversationID == nil || self.displayedConversationID == targetConversationID)
         }
 
         let requestID = UUID()

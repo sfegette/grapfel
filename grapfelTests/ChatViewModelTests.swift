@@ -507,6 +507,33 @@ final class ChatViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledRequestDoesNotClearDraftAfterSwitchingAwayAndBack() async throws {
+        let store = makeIsolatedStore()
+        let first = try XCTUnwrap(store.active)
+        let client = ControlledStreamLanguageModelClient()
+        let vm = ChatViewModel(modelClient: client, conversationStore: store, userDefaults: testDefaults)
+        vm.prompt = "hello"
+        vm.beginSend()
+        while client.continuation == nil { await Task.yield() }
+
+        store.createAndActivate()
+        vm.loadConversation(try XCTUnwrap(store.active))
+        store.activate(first.id)
+        vm.loadConversation(try XCTUnwrap(store.record(for: first.id)))
+        let attachment = tempDirectory.appendingPathComponent("draft.txt")
+        vm.attachedFiles = [attachment]
+        vm.prompt = "newer draft"
+        let historyBefore = vm.history
+
+        // Let the cancelled request run its cleanup.
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(vm.attachedFiles, [attachment])
+        XCTAssertEqual(vm.prompt, "newer draft")
+        XCTAssertEqual(vm.history.map(\.content), historyBefore.map(\.content))
+    }
+
+    @MainActor
     func testStoppingBeforeTheFirstTokenLeavesNoEmptyReply() async throws {
         let client = ControlledStreamLanguageModelClient()
         let vm = ChatViewModel(modelClient: client, conversationStore: makeIsolatedStore(), userDefaults: testDefaults)
