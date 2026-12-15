@@ -129,3 +129,10 @@ final class SystemPromptStore {
         }
     }
 }
+
+enum SystemPromptComposer {
+    /// Joins the selected role and rules bodies, skipping empty parts.
+    static func compose(role: String, rules: String) -> String {
+        [role, rules].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+}

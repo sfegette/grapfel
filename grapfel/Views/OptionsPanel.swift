@@ -127,7 +127,7 @@ struct OptionsPanel: View {
         let store = SystemPromptStore.shared
         let role  = store.presets.first(where: { $0.id == rolePresetID })?.body ?? ""
         let rules = store.presets.first(where: { $0.id == rulesPresetID })?.body ?? ""
-        let composed = [role, rules].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let composed = SystemPromptComposer.compose(role: role, rules: rules)
         options.systemPrompt = composed
         lastComposed = composed
     }
