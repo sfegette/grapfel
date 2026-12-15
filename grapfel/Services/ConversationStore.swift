@@ -72,8 +72,10 @@ final class ConversationStore {
 
     /// All conversations as the user last saw them, for display and export.
     var sessionConversations: [ConversationRecord] {
-        conversations
-            .map { unsaved[$0.id] ?? $0 }
+        let savedIDs = Set(conversations.map(\.id))
+        // A conversation whose first save failed (e.g. a legacy import) exists only in `unsaved`.
+        let unsavedOnly = unsaved.values.filter { !savedIDs.contains($0.id) }
+        return (conversations.map { unsaved[$0.id] ?? $0 } + unsavedOnly)
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -190,7 +192,7 @@ final class ConversationStore {
         conversations.removeAll { $0.id == record.id }
         unsaved[record.id] = nil
         if activeID == record.id {
-            if let first = conversations.first {
+            if let first = sessionConversations.first {
                 activeID = first.id
             } else {
                 createAndActivate()
